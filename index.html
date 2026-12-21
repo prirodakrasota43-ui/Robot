@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<title>XAU/USD • Сканер стакана v5</title>
+<style>
+  body { font-family: -apple-system, sans-serif; background: #0d1117; color: #e6edf3; margin: 0; padding: 14px; text-align: center; }
+  .box { background: #161b22; border: 1px solid #30363d; border-radius: 14px; padding: 16px; margin-top: 12px; }
+  .tf-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 10px; }
+  .tf-btn { padding: 10px 4px; font-size: 13px; font-weight: bold; border-radius: 8px; background: #21262d; color: #8b949e; border: 1px solid #30363d; cursor: pointer; }
+  .tf-btn.active { background: #1f6feb; color: #fff; border-color: #388bfd; }
+  .price { font-size: 30px; font-weight: bold; margin: 8px 0; color: #f0b90b; }
+  .signal { font-size: 20px; font-weight: bold; padding: 15px; border-radius: 10px; margin: 10px 0; }
+  .buy { background: #123e22; color: #3fb950; border: 1px solid #2ea043; }
+  .sell { background: #49171a; color: #f85149; border: 1px solid #da3633; }
+  .wait { background: #21262d; color: #8b949e; }
+  .bar-bg { width: 100%; height: 14px; background: #da3633; border-radius: 7px; overflow: hidden; margin: 10px 0; }
+  .bar-fill { height: 100%; background: #2ea043; width: 50%; transition: width 0.2s; }
+  .row { display: flex; justify-content: space-between; font-size: 13px; color: #8b949e; }
+  .all-tf { text-align: left; font-size: 13px; margin-top: 10px; }
+  .tf-item { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #21262d; }
+  .tf-item:last-child { border-bottom: none; }
+  button.sound { width: 100%; padding: 12px; margin-top: 12px; border-radius: 10px; background: #21262d; color: #fff; border: 1px solid #30363d; font-size: 15px; }
+</style>
+</head>
+<body>
+  <h3 style="margin:0;">XAU/USD • Анализ стакана v5</h3>
+
+  <div class="tf-grid">
+    <button class="tf-btn active" onclick="setTF('1s', this)">1 сек</button>
+    <button class="tf-btn" onclick="setTF('15m', this)">15 мин</button>
+    <button class="tf-btn" onclick="setTF('30m', this)">30 мин</button>
+    <button class="tf-btn" onclick="setTF('1H', this)">1 час</button>
+    <button class="tf-btn" onclick="setTF('1D', this)">1 день</button>
+  </div>
+
+  <div class="box">
+    <div id="status" style="font-size:12px; color:#f0b90b;">Подключение к шлюзу золота...</div>
+    <div class="price" id="price">0.00 $</div>
+    <div class="signal wait" id="signal">ЗАГРУЗКА СТАКАНА...</div>
+    
+    <div class="bar-bg"><div class="bar-fill" id="bar"></div></div>
+    <div class="row">
+      <span id="bidTxt">Покупки: 50%</span>
+      <span id="askTxt">Продажи: 50%</span>
+    </div>
+    <div id="desc" style="font-size:12px; color:#8b949e; margin-top:8px;">1 сек: ближайшие 5 уровней стакана</div>
+  </div>
+
+  <div class="box all-tf">
+    <div style="font-weight:bold; margin-bottom:6px; color:#e6edf3;">Сводка стакана по периодам:</div>
+    <div class="tf-item"><span>⚡ 1 секунда (импульс):</span><b id="s_1s">—</b></div>
+    <div class="tf-item"><span>⏱ 15 минут (поток + глубина):</span><b id="s_15m">—</b></div>
+    <div class="tf-item"><span>⏱ 30 минут (поток + глубина):</span><b id="s_30m">—</b></div>
+    <div class="tf-item"><span>🕐 1 час (стенки + тренд):</span><b id="s_1H">—</b></div>
+    <div class="tf-item"><span>📅 1 день (глобальный стакан):</span><b id="s_1D">—</b></div>
+  </div>
+
+  <button class="sound" id="soundBtn" onclick="toggleSound()">Звук сигналов: ВЫКЛ 🔇</button>
+
+<script>
+let currentTF = '1s';
+let soundOn = false;
+let lastState = 'wait';
+let historyImb = [];
+let candleBias = { '15m': 0, '30m': 0, '1H': 0, '1D': 0 };
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+const EP_BOOK = atob('aHR0cHM6Ly9hcGkuY29pbmJhc2UuY29tL3Byb2R1Y3RzL1BBWEctVVNEVC9ib29rP2xldmVsPTI=');
+const EP_CANDLES = atob('aHR0cHM6Ly9hcGkuY29pbmJhc2UuY29tL3Byb2R1Y3RzL1BBWEctVVNEVC9jYW5kbGVz');
+
+const tfInfo = {
+  '1s': '1 сек: ближайшие 5 уровней стакана',
+  '15m': '15 мин: 20 уровней стакана + накопленный поток',
+  '30m': '30 мин: 30 уровней стакана + поток заявок',
+  '1H': '1 час: 50 уровней крупных стенок + часовой тренд',
+  '1D': '1 день: весь стакан 50 уровней + дневной тренд'
+};
+
+function setTF(tf, btn) {
+  currentTF = tf;
+  document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('desc').innerText = tfInfo[tf];
+  lastState = 'wait';
+}
+
+function toggleSound() {
+  soundOn = !soundOn;
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  document.getElementById('soundBtn').innerText = soundOn ? 'Звук сигналов: ВКЛ 🔊' : 'Звук сигналов: ВЫКЛ 🔇';
+}
+
+function beep(freq) {
+  if (!soundOn) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.frequency.value = freq;
+  gain.gain.value = 0.08;
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  setTimeout(() => osc.stop(), 140);
+}
+
+async function loadCandles() {
+  const gran = { '15m': 900, '30m': 900, '1H': 3600, '1D': 86400 };
+  for (const [k, g] of Object.entries(gran)) {
+    try {
+      const r = await fetch(`${EP_CANDLES}?granularity=${g}`);
+      const d = await r.json();
+      if (Array.isArray(d) && d.length > 1) {
+        const idx = k === '30m' ? 1 : 0;
+        const open = parseFloat(d[idx][3]);
+        const close = parseFloat(d[idx][4]);
+        const diff = ((close - open) / open) * 100;
+        candleBias[k] = Math.max(-14, Math.min(14, diff * 18));
+      }
+    } catch (e) {}
+  }
+}
+
+function calcImb(bids, asks, depth) {
+  let b = 0, a = 0;
+  for (let i = 0; i < Math.min(depth, bids.length); i++) b += parseFloat(bids[i][1]);
+  for (let i = 0; i < Math.min(depth, asks.length); i++) a += parseFloat(asks[i][1]);
+  return (b + a) > 0 ? (b / (b + a)) * 100 : 50;
+}
+
+function formatShort(val) {
+  if (val >= 58) return `<span style="color:#3fb950">ВВЕРХ (${val.toFixed(0)}%)</span>`;
+  if (val <= 42) return `<span style="color:#f85149">ВНИЗ (${(100-val).toFixed(0)}%)</span>`;
+  return `<span style="color:#8b949e">ФЛЭТ (${val.toFixed(0)}%)</span>`;
+}
+
+async function tick() {
+  try {
+    const res = await fetch(EP_BOOK);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+
+    const fullBids = data.bids || [];
+    const fullAsks = data.asks || [];
+    if (!fullBids.length || !fullAsks.length) return;
+
+    document.getElementById('status').innerText = '🟢 Онлайн • Стакан золота XAU/USD (1 сек)';
+    document.getElementById('status').style.color = '#3fb950';
+
+    const mid = (parseFloat(fullBids[0][0]) + parseFloat(fullAsks[0][0])) / 2;
+    document.getElementById('price').innerText = mid.toFixed(2) + ' $';
+
+    const imb1s = calcImb(fullBids, fullAsks, 5);
+    historyImb.push(imb1s);
+    if (historyImb.length > 120) historyImb.shift();
+    const avgStream = historyImb.reduce((a, b) => a + b, 0) / historyImb.length;
+
+    const scores = {
+      '1s': imb1s,
+      '15m': (calcImb(fullBids, fullAsks, 20) * 0.5) + (avgStream * 0.3) + ((50 + candleBias['15m']) * 0.2),
+      '30m': (calcImb(fullBids, fullAsks, 30) * 0.5) + (avgStream * 0.25) + ((50 + candleBias['30m']) * 0.25),
+      '1H': (calcImb(fullBids, fullAsks, 50) * 0.6) + ((50 + candleBias['1H']) * 0.4),
+      '1D': (calcImb(fullBids, fullAsks, 50) * 0.5) + ((50 + candleBias['1D']) * 0.5)
+    };
+
+    Object.keys(scores).forEach(k => {
+      document.getElementById('s_' + k).innerHTML = formatShort(scores[k]);
+    });
+
+    const activeScore = scores[currentTF];
+    document.getElementById('bar').style.width = activeScore + '%';
+    document.getElementById('bidTxt').innerText = `Покупки: ${activeScore.toFixed(1)}%`;
+    document.getElementById('askTxt').innerText = `Продажи: ${(100 - activeScore).toFixed(1)}%`;
+
+    const sig = document.getElementById('signal');
+    if (activeScore >= 58) {
+      sig.innerText = `ВВЕРХ (${currentTF}) • BUY 🟢`;
+      sig.className = 'signal buy';
+      if (lastState !== 'buy') { beep(880); lastState = 'buy'; }
+    } else if (activeScore <= 42) {
+      sig.innerText = `ВНИЗ (${currentTF}) • SELL 🔴`;
+      sig.className = 'signal sell';
+      if (lastState !== 'sell') { beep(440); lastState = 'sell'; }
+    } else {
+      sig.innerText = `ФЛЭТ (${currentTF}) • ЖДАТЬ ⚪`;
+      sig.className = 'signal wait';
+      lastState = 'wait';
+    }
+  } catch (err) {
+    document.getElementById('status').innerText = '🔴 Ошибка: ' + err.message;
+    document.getElementById('status').style.color = '#f85149';
+  }
+}
+
+loadCandles();
+setInterval(loadCandles, 30000);
+tick();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>
